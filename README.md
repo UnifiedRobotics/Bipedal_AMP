@@ -3,18 +3,44 @@
 An installable downstream Isaac Lab task package with a standard uv `src` layout.
 
 The registered tasks are:
-- `BipedalAmp-Locomotion-Urde-Biped-Direct`
+- `BipedalAmp-Locomotion-Urde-Biped-Direct`: URDE biped walking from a velocity command, styled by AMP
+- `BipedalAmp-Locomotion-Urde-Biped-Direct-Play`: same, 16 envs and 60 s episodes for playing a checkpoint
 
-## Implement the Task
+## The AMP task
 
-This project contains task scaffolding. Before running or training, replace `MISSING` configuration values and
-implement functions that raise `NotImplementedError`. Define the scene and robot assets, physics and timing,
-action and observation spaces, rewards, termination conditions, and reset behavior. Manager-based task terms live
-in the family's `mdp` package. Define assets in the scene configuration; direct environments inherit scene creation
-from the framework. If AMP is selected, implement reference-motion collection as well. Direct AMP tasks must also
-update observation history and supply `self.extras["amp_obs"]` on every step.
+Adapted from Isaac Lab's `humanoid_amp`. The env reward tracks a velocity command (vx, vy, yaw rate); skrl adds the
+discriminator's style reward. Reference motions are the 50 retargeted LAFAN1 walking segments in
+`src/Bipedal_AMP/assets/data/motions/urde_biped_amp` (30 fps, read by the multi-file loader in
+`tasks/locomotion_direct/motions`). See the docstrings of `env.py` and `env_cfg.py` for what changed from the stock
+task.
 
-Registrations and agent configurations are provided so you can build on the same structure as the runnable example.
+In the Isaac workspace container (from `/workspace/isaac_projects/Bipedal_AMP`):
+
+```bash
+python scripts/skrl/train.py --task BipedalAmp-Locomotion-Urde-Biped-Direct
+python scripts/skrl/play.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest
+```
+
+TensorBoard (`logs/skrl/urde_biped_amp`) shows `Discriminator / accuracy`, `Tracking/*`, and
+`Torque/*_rms_over_nominal` (episode RMS torque against the motors' continuous rating) next to skrl's own metrics.
+
+### Drive a policy from a gamepad (ROS 2)
+
+`play_teleop.py` replaces the random command with a `geometry_msgs/msg/Twist` (linear.x forward, linear.y left,
+angular.z yaw rate), clipped to the training ranges. It runs one robot with no episode time-out, and stands still
+if no message arrives for 0.5 s. The container reaches the host's ROS 2 Jazzy through Isaac Sim's bundled libraries
+(set up in `docker/docker-compose.yaml`), so nothing ROS-related is installed in the image.
+
+```bash
+# host: gamepad -> /cmd_vel (TWIP-ROS2's launch file; gamepad:=xbox or use_keyboard:=true also work)
+ros2 launch twip joystick.launch.py
+
+# container, from /workspace/isaac_projects/Bipedal_AMP (run `xhost +local:` on the host for the viewer)
+python scripts/skrl/play_teleop.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest \
+    --visualizer kit --real-time
+```
+
+Options: `--teleop_topic` (default `/cmd_vel`), `--no_clip`, `--teleop_timeout` (seconds, 0 disables).
 
 ## Installation
 

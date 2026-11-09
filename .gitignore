@@ -7,7 +7,7 @@
 build/
 dist/
 
-logs/
+# logs/
 outputs/
 videos/
 wandb/

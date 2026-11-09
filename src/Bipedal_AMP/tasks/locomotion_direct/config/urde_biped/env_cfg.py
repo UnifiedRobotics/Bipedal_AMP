@@ -3,37 +3,152 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-from dataclasses import MISSING
+"""AMP velocity-tracking task for the URDE biped (adapted from Isaac Lab's ``humanoid_amp``)."""
 
-from isaaclab.assets import ArticulationCfg
+from __future__ import annotations
+
+import os
+
+from isaaclab_physx.physics import PhysxCfg
+
+import isaaclab.sim as sim_utils
+from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.envs import DirectRLEnvCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 
+from Bipedal_AMP.assets import BIPEDAL_AMP_MOTIONS_DIR
+from Bipedal_AMP.assets.urde_biped import URDE_BIPED_CFG
+
+NUM_JOINTS = 10
+NUM_KEY_BODIES = 2
+
+AMP_OBS_PER_FRAME = 2 * NUM_JOINTS + 1 + 6 + 3 + 3 + 3 * NUM_KEY_BODIES
+"""joint pos + joint vel + root height + root tilt (tangent, normal) + root lin vel + root ang vel + feet pos."""
+
+POLICY_OBS = 3 + 3 + 3 + 3 + 3 * NUM_JOINTS
+"""projected gravity + root lin vel + root ang vel + command + joint pos + joint vel + last action."""
+
 
 @configclass
 class LocomotionSceneCfg(InteractiveSceneCfg):
-    """Define robot assets, ground, lighting, and other scene objects."""
+    """Robot on flat ground."""
 
-    robot: ArticulationCfg = MISSING
+    robot: ArticulationCfg = URDE_BIPED_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+    ground = AssetBaseCfg(
+        prim_path="/World/ground",
+        collision_group=-1,
+        spawn=sim_utils.GroundPlaneCfg(
+            physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=1.0, dynamic_friction=1.0, restitution=0.0)
+        ),
+    )
+    light = AssetBaseCfg(
+        prim_path="/World/Light", spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
+    )
+
+
+@configclass
+class CommandRangesCfg:
+    """Velocity command ranges, in the robot's heading frame (x forward, y left).
+
+    Chosen from the motion data (1st to 99th percentile: forward -0.8..1.35 m/s, lateral +-0.75 m/s, yaw rate
+    +-3 rad/s) and capped at 1.2 m/s forward. Commands the data doesn't cover would make the task reward and the
+    style reward pull against each other.
+    """
+
+    lin_vel_x: tuple[float, float] = (-0.5, 1.2)
+    lin_vel_y: tuple[float, float] = (-0.4, 0.4)
+    ang_vel_z: tuple[float, float] = (-1.0, 1.0)
 
 
 @configclass
 class LocomotionEnvCfg(DirectRLEnvCfg):
-    """Configure the task before constructing the environment."""
+    """URDE biped AMP + velocity command task."""
 
-    decimation: int = MISSING
-    episode_length_s: float = MISSING
-    action_space: int = MISSING
-    observation_space: int = MISSING
-    state_space: int = MISSING
-    num_amp_observations: int = MISSING
-    amp_observation_space: int = MISSING
+    # -- timing: 120 Hz physics, 30 Hz policy (the motion data is 30 fps, so 2-frame AMP windows line up)
+    decimation: int = 4
+    episode_length_s: float = 20.0
 
-    sim: SimulationCfg = SimulationCfg()
-    scene: LocomotionSceneCfg = LocomotionSceneCfg(num_envs=1, env_spacing=4.0)
+    # -- spaces
+    action_space: int = NUM_JOINTS
+    observation_space: int = POLICY_OBS
+    state_space: int = 0
+    num_amp_observations: int = 2
+    amp_observation_space: int = AMP_OBS_PER_FRAME
+
+    # -- motion data
+    motion_dir: str = os.environ.get("BIPEDAL_AMP_MOTIONS", str(BIPEDAL_AMP_MOTIONS_DIR / "urde_biped_amp"))
+    """Folder of ``.npz`` motion segments. Override with the ``BIPEDAL_AMP_MOTIONS`` environment variable."""
+    reference_body: str = "hips_y"
+    key_body_names: tuple[str, ...] = ("left_foot", "right_foot")
+
+    # -- resets
+    reset_strategy: str = "random"
+    """``default`` (init pose), ``random`` (random motion frames), ``random-start`` (start of random segments)."""
+    reset_height_offset: float = 0.01
+    """Lift added to the motion's root height at reset, so the feet start just above the floor [m]."""
+    early_termination: bool = True
+    termination_height: float = 0.45
+    """Episode ends if ``hips_y`` drops below this [m]. Standing height is 0.79 m; the data never goes below 0.70."""
+    termination_tilt: float = 1.0
+    """Episode ends if ``hips_y`` tilts more than this from upright [rad]."""
+
+    # -- actions
+    action_mapping: str = "motion"
+    """How actions map to joint targets.
+
+    * ``motion``: zero action = the joint's average position over the gait data; +1 reaches the upper joint
+      limit and -1 the lower one (each side scaled separately), so the full range set in the USD stays usable.
+    * ``limits`` (stock ``humanoid_amp``): centre = middle of the joint limits, scale = full limit range.
+
+    Either way, targets are clamped to the physical (soft) joint limits.
+    """
+
+    # -- commands
+    command_ranges: CommandRangesCfg = CommandRangesCfg()
+    command_resample_time_s: tuple[float, float] = (4.0, 8.0)
+    rel_standing_envs: float = 0.05
+    """Fraction of commands that are zero (standing still)."""
+    command_from_motion_prob: float = 0.5
+    """At a ``random`` reset, chance that the first command is the motion's own velocity at the sampled frame
+    (clipped to the ranges), so the start state and the command agree."""
+
+    # -- task reward (the env reward; skrl scales it by ``task_reward_scale`` and adds the style reward)
+    lin_vel_reward_weight: float = 1.0
+    ang_vel_reward_weight: float = 0.5
+    tracking_sigma: float = 0.25
+    """Variance of the exp tracking kernel, exp(-err^2 / sigma) [m^2/s^2 or rad^2/s^2]."""
+
+    # -- policy observation noise (policy inputs only, never the AMP observation). Off until a policy walks.
+    policy_obs_noise: bool = False
+    noise_lin_vel: float = 0.1
+    noise_ang_vel: float = 0.2
+    noise_gravity: float = 0.05
+    noise_joint_pos: float = 0.01
+    noise_joint_vel: float = 1.5
+
+    # -- monitoring
+    nominal_torque: dict[str, float] = {"hip_y": 55.0, "knee": 8.0, "other": 8.0}
+    """Continuous torque ratings [N·m]; episode RMS torque is logged against these."""
+
+    sim: SimulationCfg = SimulationCfg(
+        dt=1 / 120,
+        render_interval=4,
+        physics=PhysxCfg(gpu_found_lost_pairs_capacity=2**23, gpu_total_aggregate_pairs_capacity=2**23),
+    )
+    scene: LocomotionSceneCfg = LocomotionSceneCfg(num_envs=2048, env_spacing=2.5, replicate_physics=True)
 
     def __post_init__(self) -> None:
-        """Set simulation timing, physics, spaces, and task parameters."""
-        raise NotImplementedError("Configure simulation, scene, and task parameters.")
+        self.sim.render_interval = self.decimation
+
+
+@configclass
+class LocomotionEnvCfg_PLAY(LocomotionEnvCfg):
+    """Fewer envs and longer episodes for playing a trained policy."""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.scene.num_envs = 16
+        self.episode_length_s = 60.0
+        self.policy_obs_noise = False
