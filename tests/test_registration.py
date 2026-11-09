@@ -18,13 +18,6 @@ def test_task_registrations():
             "env_cfg_entry_point": "Bipedal_AMP.tasks.locomotion_direct.config.urde_biped.env_cfg:LocomotionEnvCfg",
             "default_agent": "skrl",
         },
-        "BipedalAmp-Locomotion-Urde-Biped-Direct-Play": {
-            "entry_point": "Bipedal_AMP.tasks.locomotion_direct.config.urde_biped.env:LocomotionEnv",
-            "env_cfg_entry_point": (
-                "Bipedal_AMP.tasks.locomotion_direct.config.urde_biped.env_cfg:LocomotionEnvCfg_PLAY"
-            ),
-            "default_agent": "skrl",
-        },
     }
 
     for task_id, expected_values in expected.items():

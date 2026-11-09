@@ -102,14 +102,15 @@ class LocomotionEnv(DirectRLEnv):
         r = self.cfg.command_ranges
         self._cmd_low = torch.tensor([r.lin_vel_x[0], r.lin_vel_y[0], r.ang_vel_z[0]], device=self.device)
         self._cmd_high = torch.tensor([r.lin_vel_x[1], r.lin_vel_y[1], r.ang_vel_z[1]], device=self.device)
+        # per-axis error scale for the tracking reward: the largest command magnitude on that axis
+        self._cmd_scale = torch.clamp(torch.maximum(self._cmd_low.abs(), self._cmd_high.abs()), min=1e-3)
         self.command_source = None
         """Optional ``callable(num_envs, device) -> (num_envs, 3)`` that replaces the random command every step
         (e.g. :class:`Bipedal_AMP.utils.ros_teleop.TeleopVelocityCommand`). ``None`` = random commands (training)."""
 
         # -- episode metrics (logged at reset, see _log_episode)
         self._ep_torque_sq = torch.zeros(self.num_envs, len(joint_names), device=self.device)
-        self._ep_lin_vel_err = torch.zeros(self.num_envs, device=self.device)
-        self._ep_ang_vel_err = torch.zeros(self.num_envs, device=self.device)
+        self._ep_vel_err = torch.zeros(self.num_envs, 3, device=self.device)  # |vx|, |vy|, |yaw rate| errors
         self._ep_task_reward = torch.zeros(self.num_envs, device=self.device)
         self._torque_groups = {
             "hip_y": [i for i, n in enumerate(joint_names) if "hip_y" in n],
@@ -195,14 +196,16 @@ class LocomotionEnv(DirectRLEnv):
     def _get_rewards(self) -> torch.Tensor:
         _, root_quat, root_lin_vel, root_ang_vel = self._root_state()
         lin_vel_h = quat_apply_inverse(yaw_quat(root_quat), root_lin_vel)[:, :2]
-        lin_err = torch.sum(torch.square(self.commands[:, :2] - lin_vel_h), dim=1)
-        ang_err = torch.square(self.commands[:, 2] - root_ang_vel[:, 2])
-        reward = self.cfg.lin_vel_reward_weight * torch.exp(-lin_err / self.cfg.tracking_sigma)
-        reward += self.cfg.ang_vel_reward_weight * torch.exp(-ang_err / self.cfg.tracking_sigma)
+        vel = torch.cat((lin_vel_h, root_ang_vel[:, 2:3]), dim=-1)  # (vx, vy, yaw rate), same frame as the command
+        err = self.commands - vel
+        # each axis's error relative to its own command range, so missing a full lateral command costs as much as
+        # missing a full forward one
+        err_n = torch.square(err / self._cmd_scale)
+        reward = self.cfg.lin_vel_reward_weight * torch.exp(-(err_n[:, 0] + err_n[:, 1]) / self.cfg.tracking_sigma)
+        reward += self.cfg.ang_vel_reward_weight * torch.exp(-err_n[:, 2] / self.cfg.tracking_sigma)
 
         # episode metrics
-        self._ep_lin_vel_err += torch.sqrt(lin_err)
-        self._ep_ang_vel_err += torch.sqrt(ang_err)
+        self._ep_vel_err += err.abs()
         self._ep_task_reward += reward
         self._ep_torque_sq += torch.square(self.robot.data.applied_torque.torch)
         return reward
@@ -311,14 +314,15 @@ class LocomotionEnv(DirectRLEnv):
                 group_rms = rms[:, joints].mean()
                 log[f"Torque/{group}_rms_Nm"] = group_rms
                 log[f"Torque/{group}_rms_over_nominal"] = group_rms / self.cfg.nominal_torque[group]
-            log["Tracking/lin_vel_error_m_s"] = (self._ep_lin_vel_err[ids_done] / steps_done.squeeze(-1)).mean()
-            log["Tracking/yaw_rate_error_rad_s"] = (self._ep_ang_vel_err[ids_done] / steps_done.squeeze(-1)).mean()
+            vel_err = (self._ep_vel_err[ids_done] / steps_done).mean(dim=0)
+            log["Tracking/vx_error_m_s"] = vel_err[0]
+            log["Tracking/vy_error_m_s"] = vel_err[1]
+            log["Tracking/yaw_rate_error_rad_s"] = vel_err[2]
             log["Episode/task_reward_per_step"] = (self._ep_task_reward[ids_done] / steps_done.squeeze(-1)).mean()
             log["Episode/length_s"] = steps[done].mean() * self.step_dt
             log["Episode/fell"] = self.reset_terminated[ids_done].float().mean()
         self._ep_torque_sq[ids] = 0.0
-        self._ep_lin_vel_err[ids] = 0.0
-        self._ep_ang_vel_err[ids] = 0.0
+        self._ep_vel_err[ids] = 0.0
         self._ep_task_reward[ids] = 0.0
 
     # -- AMP -----------------------------------------------------------------------------------------------------

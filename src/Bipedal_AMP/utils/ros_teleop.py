@@ -10,9 +10,8 @@ Subscribes to a ``geometry_msgs/msg/Twist`` topic (e.g. ``/cmd_vel`` from ``tele
 as the env's command (the robot's heading frame: x forward, y left), so no remapping is needed, unlike the
 URDE_biped manager-based task whose body frame is rotated 90 degrees.
 
-The command is clipped to the env's training ranges by default, since the policy has never seen anything outside
-them. If no message arrives for ``timeout_s`` the command drops to zero (stand still), so a dropped controller
-doesn't leave the robot walking.
+By default the Twist is read as a fraction of the env's training range on each axis (see
+:class:`TeleopVelocityCommand`), then clipped to that range, since the policy has never seen anything outside it.
 
 Must be constructed after :func:`enable_ros2_bridge` (which needs a live ``SimulationApp``): ``rclpy`` here is the
 build shipped with Isaac Sim, not a system install.
@@ -55,25 +54,43 @@ def enable_ros2_bridge() -> None:
 
 
 class TeleopVelocityCommand:
-    """Latest Twist from ROS 2 as an (vx, vy, yaw rate) command, polled once per env step."""
+    """Latest Twist from ROS 2 as an (vx, vy, yaw rate) command, polled once per env step.
+
+    Args:
+        topic: Twist topic.
+        low: Lowest command per axis (vx, vy, yaw rate), i.e. the env's training ranges.
+        high: Highest command per axis.
+        normalized: Treat the Twist as a fraction of the range: +1 = ``high``, -1 = ``low`` (each sign scaled to
+            its own end, so -1 forward is the full backward speed). A gamepad with scale 0.5 / turbo 1.0 then
+            drives at half / full training speed on every axis. ``False`` = the Twist is already in m/s and rad/s.
+        clip: Clamp the result to ``[low, high]``.
+        timeout_s: Command zero if no message arrives for this long. 0 (default) disables it: both
+            ``teleop_twist_joy`` (enable button released) and ``teleop_twist_keyboard`` (``k``) send an explicit
+            zero, and the keyboard node publishes only on key presses, so a timeout would cut its commands off.
+    """
 
     def __init__(
         self,
-        topic: str = "/cmd_vel",
-        low: tuple[float, float, float] | None = None,
-        high: tuple[float, float, float] | None = None,
-        timeout_s: float = 0.5,
+        topic: str,
+        low: tuple[float, float, float],
+        high: tuple[float, float, float],
+        normalized: bool = True,
+        clip: bool = True,
+        timeout_s: float = 0.0,
     ):
         import rclpy
         from geometry_msgs.msg import Twist
         from rclpy.node import Node
 
-        self._low = low
-        self._high = high
+        self._low = torch.tensor(low, dtype=torch.float32)
+        self._high = torch.tensor(high, dtype=torch.float32)
+        self._normalized = normalized
+        self._clip = clip
         self._timeout_s = timeout_s
         self._cmd = [0.0, 0.0, 0.0]
         self._stamp = 0.0
         self._warned_stale = False
+        self._last_printed = None
 
         if not rclpy.ok():
             rclpy.init()
@@ -104,10 +121,23 @@ class TeleopVelocityCommand:
                 print(f"[WARN] No Twist on {self.topic} for {self._timeout_s} s: commanding zero velocity.")
                 self._warned_stale = True
             cmd = [0.0, 0.0, 0.0]
-        out = torch.tensor(cmd, dtype=torch.float32, device=device)
-        if self._low is not None and self._high is not None:
-            out = torch.clamp(out, torch.tensor(self._low, device=device), torch.tensor(self._high, device=device))
-        return out.expand(num_envs, 3)
+        out = self.to_command(cmd)
+        if self._last_printed is None or not torch.allclose(out, self._last_printed):
+            print(
+                f"[teleop] twist ({cmd[0]:+.2f}, {cmd[1]:+.2f}, {cmd[2]:+.2f}) -> command "
+                f"vx {out[0]:+.2f} m/s, vy {out[1]:+.2f} m/s, yaw {out[2]:+.2f} rad/s"
+            )
+            self._last_printed = out
+        return out.to(device).expand(num_envs, 3)
+
+    def to_command(self, twist: list[float]) -> torch.Tensor:
+        """(linear.x, linear.y, angular.z) -> (vx, vy, yaw rate) command, scaled and clipped as configured."""
+        t = torch.tensor(twist, dtype=torch.float32)
+        if self._normalized:
+            t = torch.where(t >= 0, t * self._high, -t * self._low)
+        if self._clip:
+            t = torch.clamp(t, self._low, self._high)
+        return t
 
     def close(self) -> None:
         self._node.destroy_node()

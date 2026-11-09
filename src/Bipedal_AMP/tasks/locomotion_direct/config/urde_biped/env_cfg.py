@@ -57,9 +57,9 @@ class CommandRangesCfg:
     style reward pull against each other.
     """
 
-    lin_vel_x: tuple[float, float] = (-0.5, 1.2)
-    lin_vel_y: tuple[float, float] = (-0.4, 0.4)
-    ang_vel_z: tuple[float, float] = (-1.0, 1.0)
+    lin_vel_x: tuple[float, float] = (-0.8, 1.35)
+    lin_vel_y: tuple[float, float] = (-0.75, 0.75)
+    ang_vel_z: tuple[float, float] = (-3.0, 3.0)
 
 
 @configclass
@@ -118,7 +118,9 @@ class LocomotionEnvCfg(DirectRLEnvCfg):
     lin_vel_reward_weight: float = 1.0
     ang_vel_reward_weight: float = 0.5
     tracking_sigma: float = 0.25
-    """Variance of the exp tracking kernel, exp(-err^2 / sigma) [m^2/s^2 or rad^2/s^2]."""
+    """Width of the tracking kernel, exp(-e^2 / sigma), where e is each axis's error divided by that axis's largest
+    command magnitude (from ``command_ranges``). At 0.25, missing by 25% of the range keeps 78% of the reward, by
+    50% keeps 37%, and ignoring a full-range command keeps 2%, the same on every axis."""
 
     # -- policy observation noise (policy inputs only, never the AMP observation). Off until a policy walks.
     policy_obs_noise: bool = False
@@ -142,13 +144,9 @@ class LocomotionEnvCfg(DirectRLEnvCfg):
     def __post_init__(self) -> None:
         self.sim.render_interval = self.decimation
 
-
-@configclass
-class LocomotionEnvCfg_PLAY(LocomotionEnvCfg):
-    """Fewer envs and longer episodes for playing a trained policy."""
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
+    def play_mode(self) -> None:
+        """Settings for playing a checkpoint. Isaac Lab's play entrypoint calls this on the training task, so the
+        same task id is used for training and playing (and ``--checkpoint latest`` finds its runs)."""
         self.scene.num_envs = 16
         self.episode_length_s = 60.0
         self.policy_obs_noise = False

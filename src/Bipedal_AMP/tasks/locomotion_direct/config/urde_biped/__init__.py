@@ -23,15 +23,3 @@ gym.register(
         "skrl_amp_cfg_entry_point": f"{agents.__name__}:skrl_amp_cfg.yaml",
     },
 )
-
-gym.register(
-    id="BipedalAmp-Locomotion-Urde-Biped-Direct-Play",
-    entry_point=f"{__name__}.env:LocomotionEnv",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": f"{__name__}.env_cfg:LocomotionEnvCfg_PLAY",
-        "default_agent": "skrl",
-        "skrl_cfg_entry_point": f"{agents.__name__}:skrl_ppo_cfg.yaml",
-        "skrl_amp_cfg_entry_point": f"{agents.__name__}:skrl_amp_cfg.yaml",
-    },
-)

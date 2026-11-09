@@ -4,7 +4,9 @@ An installable downstream Isaac Lab task package with a standard uv `src` layout
 
 The registered tasks are:
 - `BipedalAmp-Locomotion-Urde-Biped-Direct`: URDE biped walking from a velocity command, styled by AMP
-- `BipedalAmp-Locomotion-Urde-Biped-Direct-Play`: same, 16 envs and 60 s episodes for playing a checkpoint
+
+Play with the same task id: the play scripts apply the config's `play_mode()` (16 envs, 60 s episodes, no
+observation noise), and `--checkpoint latest` only finds runs trained under that id.
 
 ## The AMP task
 
@@ -18,7 +20,7 @@ In the Isaac workspace container (from `/workspace/isaac_projects/Bipedal_AMP`):
 
 ```bash
 python scripts/skrl/train.py --task BipedalAmp-Locomotion-Urde-Biped-Direct
-python scripts/skrl/play.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest
+python scripts/skrl/play.py --task BipedalAmp-Locomotion-Urde-Biped-Direct --checkpoint latest
 ```
 
 TensorBoard (`logs/skrl/urde_biped_amp`) shows `Discriminator / accuracy`, `Tracking/*`, and
@@ -27,8 +29,9 @@ TensorBoard (`logs/skrl/urde_biped_amp`) shows `Discriminator / accuracy`, `Trac
 ### Drive a policy from a gamepad (ROS 2)
 
 `play_teleop.py` replaces the random command with a `geometry_msgs/msg/Twist` (linear.x forward, linear.y left,
-angular.z yaw rate), clipped to the training ranges. It runs one robot with no episode time-out, and stands still
-if no message arrives for 0.5 s. The container reaches the host's ROS 2 Jazzy through Isaac Sim's bundled libraries
+angular.z yaw rate). The Twist is read as a fraction of the training range in `env_cfg.py` (`command_ranges`):
++1 is the axis maximum and -1 its minimum, so the gamepad config's 0.5 / turbo 1.0 means half / full training
+speed. It runs one robot with no episode time-out. The container reaches the host's ROS 2 Jazzy through Isaac Sim's bundled libraries
 (set up in `docker/docker-compose.yaml`), so nothing ROS-related is installed in the image.
 
 ```bash
@@ -36,11 +39,13 @@ if no message arrives for 0.5 s. The container reaches the host's ROS 2 Jazzy th
 ros2 launch twip joystick.launch.py
 
 # container, from /workspace/isaac_projects/Bipedal_AMP (run `xhost +local:` on the host for the viewer)
-python scripts/skrl/play_teleop.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest \
+python scripts/skrl/play_teleop.py --task BipedalAmp-Locomotion-Urde-Biped-Direct --checkpoint latest \
     --visualizer kit --real-time
 ```
 
-Options: `--teleop_topic` (default `/cmd_vel`), `--no_clip`, `--teleop_timeout` (seconds, 0 disables).
+Options: `--teleop_topic` (default `/cmd_vel`), `--absolute_twist` (Twist in m/s and rad/s, e.g. for Nav2),
+`--no_clip`, `--teleop_timeout` (stand still after this many seconds without a message; default 0 = off, keep it
+off for `teleop_twist_keyboard`, which publishes only on key presses).
 
 ## Installation
 
