@@ -4,9 +4,8 @@ An installable downstream Isaac Lab task package with a standard uv `src` layout
 
 The registered tasks are:
 - `BipedalAmp-Locomotion-Urde-Biped-Direct`: URDE biped walking from a velocity command, styled by AMP
-
-Play with the same task id: the play scripts apply the config's `play_mode()` (16 envs, 60 s episodes, no
-observation noise), and `--checkpoint latest` only finds runs trained under that id.
+- `BipedalAmp-Locomotion-Urde-Biped-Direct-Play`: same, with the play-only settings of `LocomotionEnvCfg_PLAY` in
+  `env_cfg.py`. The play scripts find its `--checkpoint latest/best` under the training task's runs.
 
 ## The AMP task
 
@@ -20,7 +19,7 @@ In the Isaac workspace container (from `/workspace/isaac_projects/Bipedal_AMP`):
 
 ```bash
 python scripts/skrl/train.py --task BipedalAmp-Locomotion-Urde-Biped-Direct
-python scripts/skrl/play.py --task BipedalAmp-Locomotion-Urde-Biped-Direct --checkpoint latest
+python scripts/skrl/play.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest
 ```
 
 TensorBoard (`logs/skrl/urde_biped_amp`) shows `Discriminator / accuracy`, `Tracking/*`, and
@@ -39,7 +38,7 @@ speed. It runs one robot with no episode time-out. The container reaches the hos
 ros2 launch twip joystick.launch.py
 
 # container, from /workspace/isaac_projects/Bipedal_AMP (run `xhost +local:` on the host for the viewer)
-python scripts/skrl/play_teleop.py --task BipedalAmp-Locomotion-Urde-Biped-Direct --checkpoint latest \
+python scripts/skrl/play_teleop.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest \
     --visualizer kit --real-time
 ```
 

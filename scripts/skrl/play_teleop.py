@@ -18,7 +18,7 @@ Same as ``play.py`` (every ``isaaclab play`` argument works), plus:
 
 One robot and no episode time-out by default (``--num_envs`` overrides). Example::
 
-    python scripts/skrl/play_teleop.py --task BipedalAmp-Locomotion-Urde-Biped-Direct --checkpoint latest \\
+    python scripts/skrl/play_teleop.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest \\
         --visualizer kit --real-time
 """
 
@@ -32,17 +32,21 @@ import Bipedal_AMP.tasks  # noqa: E402, F401  (registers the tasks)
 from isaaclab_rl.entrypoints.backends import play_skrl  # noqa: E402
 
 
-def _strip_play_suffix(argv: list[str]) -> list[str]:
-    """Map an old ``<task>-Play`` id to ``<task>``: Isaac Lab 3 plays the training task (its cfg's ``play_mode``
-    applies the play settings), and ``--checkpoint latest`` only finds runs trained under the same task id."""
-    out = []
-    for i, arg in enumerate(argv):
-        is_value = i > 0 and argv[i - 1] == "--task"
-        if (is_value or arg.startswith("--task=")) and arg.endswith("-Play"):
-            print(f"[INFO] '{arg}' -> '{arg[: -len('-Play')]}': play the training task id (play settings apply)")
-            arg = arg[: -len("-Play")]
-        out.append(arg)
-    return out
+def _find_checkpoints_under_training_task(resolve_checkpoint):
+    """``--checkpoint latest/best`` only matches runs trained under the task id being played. For a ``<task>-Play``
+    task, look under ``<task>``'s runs instead; the ``-Play`` env config is still the one that gets played."""
+
+    def wrapped(args_cli, *args, **kwargs):
+        task = args_cli.task
+        if not task.endswith("-Play"):
+            return resolve_checkpoint(args_cli, *args, **kwargs)
+        args_cli.task = task[: -len("-Play")]
+        try:
+            return resolve_checkpoint(args_cli, *args, **kwargs)
+        finally:
+            args_cli.task = task
+
+    return wrapped
 
 
 teleop_parser = argparse.ArgumentParser(add_help=False)
@@ -90,8 +94,8 @@ def _with_teleop(create_env, teleop_args):
 
 if __name__ == "__main__":
     teleop_args, argv = teleop_parser.parse_known_args(sys.argv[1:])
-    argv = _strip_play_suffix(argv)
     if not any(a == "--algorithm" or a.startswith("--algorithm=") or a == "--agent" for a in argv):
         argv += ["--algorithm", "AMP"]
     play_skrl.create_isaaclab_env = _with_teleop(play_skrl.create_isaaclab_env, teleop_args)
+    play_skrl._resolve_checkpoint = _find_checkpoints_under_training_task(play_skrl._resolve_checkpoint)
     play_skrl.run(argv)

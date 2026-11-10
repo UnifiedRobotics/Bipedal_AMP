@@ -144,9 +144,14 @@ class LocomotionEnvCfg(DirectRLEnvCfg):
     def __post_init__(self) -> None:
         self.sim.render_interval = self.decimation
 
-    def play_mode(self) -> None:
-        """Settings for playing a checkpoint. Isaac Lab's play entrypoint calls this on the training task, so the
-        same task id is used for training and playing (and ``--checkpoint latest`` finds its runs)."""
-        self.scene.num_envs = 16
+
+@configclass
+class LocomotionEnvCfg_PLAY(LocomotionEnvCfg):
+    """Play-only settings (task ``BipedalAmp-Locomotion-Urde-Biped-Direct-Play``). Put anything that should differ
+    from training here. The play scripts find this task's checkpoints under the training task's runs."""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.scene.num_envs = 1
         self.episode_length_s = 60.0
         self.policy_obs_noise = False
