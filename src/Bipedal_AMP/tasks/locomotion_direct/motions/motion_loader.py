@@ -58,6 +58,7 @@ class MultiMotionLoader:
         motion_files: str | os.PathLike | Sequence[str | os.PathLike],
         device: torch.device | str,
         history_frames: int = 0,
+        augment: Sequence[str] = (),
     ) -> None:
         """Load the motion segments.
 
@@ -68,10 +69,18 @@ class MultiMotionLoader:
             history_frames: Frames that must exist *before* every time returned by :meth:`sample_times`, so a
                 window of ``history_frames + 1`` frames ending at that time stays inside one segment. Use
                 ``num_amp_observations - 1``.
+            augment: Extra copies of every segment, each added as its own segment. ``"reverse"`` plays the
+                segment backwards in time (forward walking becomes backward walking); ``"mirror"`` reflects it
+                left/right across the x-z plane. Both together give four copies (original, reversed, mirrored,
+                mirrored and reversed). See :func:`reverse_segment` and :func:`mirror_segment`.
         """
+        unknown = set(augment) - {"reverse", "mirror"}
+        if unknown:
+            raise ValueError(f"Unknown motion augmentation(s): {sorted(unknown)}. Use 'reverse' and/or 'mirror'.")
         files = self._resolve_files(motion_files)
         self.device = device
         self.history_frames = int(history_frames)
+        self.augment = tuple(augment)
 
         arrays: dict[str, list[np.ndarray]] = {k: [] for k in _FRAME_KEYS}
         fps = None
@@ -91,11 +100,20 @@ class MultiMotionLoader:
             num_frames = data["dof_positions"].shape[0]
             if num_frames < self.history_frames + 2:
                 raise ValueError(f"{path}: {num_frames} frames is too short for {self.history_frames} history frames")
+            segment = {}
             for key in _FRAME_KEYS:
                 if data[key].shape[0] != num_frames:
                     raise ValueError(f"{path}: {key} has {data[key].shape[0]} frames, expected {num_frames}")
-                arrays[key].append(np.asarray(data[key], dtype=np.float32))
-            lengths.append(num_frames)
+                segment[key] = np.asarray(data[key], dtype=np.float32)
+            variants = [segment]
+            if "mirror" in self.augment:
+                variants.append(mirror_segment(segment, self._dof_names, self._body_names))
+            if "reverse" in self.augment:
+                variants += [reverse_segment(v) for v in variants]
+            for variant in variants:
+                for key in _FRAME_KEYS:
+                    arrays[key].append(variant[key])
+                lengths.append(num_frames)
 
         def cat(key: str) -> torch.Tensor:
             return torch.tensor(np.concatenate(arrays[key], axis=0), dtype=torch.float32, device=device)
@@ -125,9 +143,11 @@ class MultiMotionLoader:
 
         self.num_frames = int(self.segment_num_frames.sum())
         self.duration = float(self.segment_durations.sum())
+        augmented = f" with augmentation {list(self.augment)}" if self.augment else ""
         print(
-            f"Motions loaded: {len(files)} segments, {self.num_frames} frames, {self.duration / 60:.1f} min "
-            f"(shortest {self.segment_durations.min():.1f} s, longest {self.segment_durations.max():.1f} s)"
+            f"Motions loaded: {len(files)} files -> {self.num_segments} segments{augmented}, {self.num_frames} frames, "
+            f"{self.duration / 60:.1f} min (shortest {self.segment_durations.min():.1f} s, "
+            f"longest {self.segment_durations.max():.1f} s)"
         )
 
     @staticmethod
@@ -288,6 +308,65 @@ class MultiMotionLoader:
         missing = [n for n in body_names if n not in self._body_names]
         assert not missing, f"Body names not in the motion data: {missing}. Available: {self._body_names}"
         return [self._body_names.index(n) for n in body_names]
+
+
+def reverse_segment(segment: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """The segment played backwards in time.
+
+    Frames are reversed; every velocity changes sign. Positions and rotations are only reordered. Forward walking
+    becomes backward walking, a left side-step becomes a right one and a left turn becomes a right turn. Heel strike
+    and toe-off swap places, which is the one way a reversed gait differs from a real one.
+    """
+    out = {key: segment[key][::-1].copy() for key in _FRAME_KEYS}
+    for key in ("dof_velocities", "body_linear_velocities", "body_angular_velocities"):
+        out[key] = -out[key]
+    return out
+
+
+def _mirror_index(names: list[str]) -> list[int]:
+    """For each name, the index of its ``left_`` <-> ``right_`` counterpart (itself if it has none)."""
+    swapped = []
+    for n in names:
+        if n.startswith("left_"):
+            m = "right_" + n[len("left_") :]
+        elif n.startswith("right_"):
+            m = "left_" + n[len("right_") :]
+        else:
+            m = n
+        if m not in names:
+            raise ValueError(f"Cannot mirror '{n}': '{m}' is missing")
+        swapped.append(names.index(m))
+    return swapped
+
+
+def mirror_segment(segment: dict[str, np.ndarray], dof_names: list[str], body_names: list[str]) -> dict[str, np.ndarray]:
+    """The segment reflected left/right across the world x-z plane.
+
+    ``left_*`` and ``right_*`` DOFs and bodies swap. Joint values keep their sign: in the URDE biped USD each left
+    joint frame is the mirror image of its right counterpart (same limits on both sides, including the asymmetric
+    hip_z and hip_x ranges), so the mirrored left joint takes the right joint's value unchanged.
+
+    World-frame quantities reflect across y = 0: positions and linear velocities negate y; rotations (wxyz, as
+    stored in the files) negate x and z; angular velocities (pseudo-vectors) negate x and z.
+    """
+    dof_idx = _mirror_index(dof_names)
+    body_idx = _mirror_index(body_names)
+    out = {
+        "dof_positions": segment["dof_positions"][:, dof_idx].copy(),
+        "dof_velocities": segment["dof_velocities"][:, dof_idx].copy(),
+        "body_positions": segment["body_positions"][:, body_idx].copy(),
+        "body_rotations": segment["body_rotations"][:, body_idx].copy(),
+        "body_linear_velocities": segment["body_linear_velocities"][:, body_idx].copy(),
+        "body_angular_velocities": segment["body_angular_velocities"][:, body_idx].copy(),
+    }
+    out["body_positions"][..., 1] *= -1.0
+    out["body_linear_velocities"][..., 1] *= -1.0
+    out["body_rotations"][..., [1, 3]] *= -1.0  # wxyz: x and z
+    out["body_angular_velocities"][..., [0, 2]] *= -1.0
+    # Note: a side body's rotation becomes its counterpart's rotation reflected as M R M (M = diag(1, -1, 1)). That
+    # is exact for the root (x forward, y left, z up) and for any body whose two side frames mirror each other with
+    # y flipped. The env only uses the root rotation and the key bodies' *positions*, so the rest doesn't matter.
+    return out
 
 
 if __name__ == "__main__":

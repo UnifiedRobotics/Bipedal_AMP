@@ -18,7 +18,9 @@ Adapted from Isaac Lab's ``humanoid_amp`` task. What changed and why:
 * **Heading-independent AMP observation.** The stock observation is in the world frame, so the discriminator
   could tell real from fake by the direction of travel. Velocities, root tilt and foot positions are expressed
   in the root's heading (yaw) frame here.
-* **Multi-file motion data**, with resets sampled from it (reference state initialisation).
+* **Multi-file motion data**, with resets sampled from it (reference state initialisation), augmented with
+  time-reversed and left/right-mirrored copies (``motion_augment``) so backward walking and side-stepping have
+  reference motion.
 * **Quaternions are xyzw** (Isaac Lab 3); the motion loader converts the wxyz data.
 * **Action mapping centred on the average gait pose** (``action_mapping = "motion"``): zero action is the mean
   joint position of the motion data, and +-1 reaches the joint limits set in the USD.
@@ -54,7 +56,10 @@ class LocomotionEnv(DirectRLEnv):
 
         # -- motion data
         self._motion_loader = MultiMotionLoader(
-            self.cfg.motion_dir, device=self.device, history_frames=self.cfg.num_amp_observations - 1
+            self.cfg.motion_dir,
+            device=self.device,
+            history_frames=self.cfg.num_amp_observations - 1,
+            augment=self.cfg.motion_augment,
         )
         if not np.isclose(self._motion_loader.dt, self.step_dt):
             print(
@@ -112,6 +117,12 @@ class LocomotionEnv(DirectRLEnv):
         self._ep_torque_sq = torch.zeros(self.num_envs, len(joint_names), device=self.device)
         self._ep_vel_err = torch.zeros(self.num_envs, 3, device=self.device)  # |vx|, |vy|, |yaw rate| errors
         self._ep_task_reward = torch.zeros(self.num_envs, device=self.device)
+        self._ep_flight_steps = torch.zeros(self.num_envs, device=self.device)
+        # [backward vx error sum, backward steps, lateral vy error sum, lateral steps]
+        self._ep_dir_err = torch.zeros(self.num_envs, 4, device=self.device)
+        # foot height above which a foot counts as airborne: the data's low foot plus a margin
+        foot_z = self._motion_loader.body_positions[:, self.motion_key_body_indexes, 2].min(dim=1).values
+        self._flight_height = torch.quantile(foot_z.cpu(), 0.05).item() + self.cfg.flight_height_margin
         self._torque_groups = {
             "hip_y": [i for i, n in enumerate(joint_names) if "hip_y" in n],
             "knee": [i for i, n in enumerate(joint_names) if "knee" in n],
@@ -208,6 +219,13 @@ class LocomotionEnv(DirectRLEnv):
         self._ep_vel_err += err.abs()
         self._ep_task_reward += reward
         self._ep_torque_sq += torch.square(self.robot.data.applied_torque.torch)
+        feet_z = self.robot.data.body_link_pos_w.torch[:, self.key_body_indexes, 2]
+        self._ep_flight_steps += (feet_z.min(dim=1).values > self._flight_height).float()
+        backward = (self.commands[:, 0] < -self.cfg.direction_threshold).float()
+        lateral = (self.commands[:, 1].abs() > self.cfg.direction_threshold).float()
+        self._ep_dir_err += torch.stack(
+            (backward * err[:, 0].abs(), backward, lateral * err[:, 1].abs(), lateral), dim=-1
+        )
         return reward
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -294,6 +312,10 @@ class LocomotionEnv(DirectRLEnv):
     def _resample_commands(self, ids: torch.Tensor):
         n = len(ids)
         cmd = self._cmd_low + (self._cmd_high - self._cmd_low) * torch.rand(n, 3, device=self.device)
+        # some commands keep a single axis (pure forward/backward, pure side-step or turn in place)
+        single = torch.rand(n, device=self.device) < self.cfg.single_axis_command_prob
+        keep = torch.nn.functional.one_hot(torch.randint(0, 3, (n,), device=self.device), 3).float()
+        cmd = torch.where(single.unsqueeze(-1), cmd * keep, cmd)
         standing = torch.rand(n, device=self.device) < self.cfg.rel_standing_envs
         cmd[standing] = 0.0
         self.commands[ids] = cmd
@@ -321,7 +343,16 @@ class LocomotionEnv(DirectRLEnv):
             log["Episode/task_reward_per_step"] = (self._ep_task_reward[ids_done] / steps_done.squeeze(-1)).mean()
             log["Episode/length_s"] = steps[done].mean() * self.step_dt
             log["Episode/fell"] = self.reset_terminated[ids_done].float().mean()
+            log["Gait/both_feet_airborne"] = (self._ep_flight_steps[ids_done] / steps_done.squeeze(-1)).mean()
+            # direction-specific errors, averaged over the steps that had such a command (skipped if none did)
+            d = self._ep_dir_err[ids_done].sum(dim=0)
+            if d[1] > 0:
+                log["Tracking/vx_error_backward_m_s"] = d[0] / d[1]
+            if d[3] > 0:
+                log["Tracking/vy_error_lateral_m_s"] = d[2] / d[3]
         self._ep_torque_sq[ids] = 0.0
+        self._ep_flight_steps[ids] = 0.0
+        self._ep_dir_err[ids] = 0.0
         self._ep_vel_err[ids] = 0.0
         self._ep_task_reward[ids] = 0.0
 

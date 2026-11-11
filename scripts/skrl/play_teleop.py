@@ -13,6 +13,7 @@ Same as ``play.py`` (every ``isaaclab play`` argument works), plus:
   (``command_ranges``), -1.0 = its minimum. With the gamepad config (scale 0.5, turbo 1.0) that's half and full
   training speed. ``--absolute_twist`` reads it as m/s and rad/s instead (e.g. for Nav2).
 * ``--no_clip``: don't clip the command to the training ranges.
+* ``--motions``: the dataset the checkpoint was trained on (see ``play.py``).
 * ``--teleop_timeout`` (default 0 = off): stand still if no message arrives for this many seconds. Keep it off
   for ``teleop_twist_keyboard``, which publishes only when a key is pressed.
 
@@ -27,6 +28,11 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
+
+from motion_args import apply_motions_arg  # noqa: E402  (scripts/skrl, on sys.path as the script's folder)
+
+# --motions must be applied before the tasks (and their env configs) are imported
+sys.argv[1:] = apply_motions_arg(sys.argv[1:])
 
 import Bipedal_AMP.tasks  # noqa: E402, F401  (registers the tasks)
 from isaaclab_rl.entrypoints.backends import play_skrl  # noqa: E402

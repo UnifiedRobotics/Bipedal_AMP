@@ -15,12 +15,22 @@ Every argument of ``isaaclab train`` works, e.g.::
 
     python scripts/skrl/train.py --task BipedalAmp-Locomotion-Urde-Biped-Direct
     python scripts/skrl/train.py --task BipedalAmp-Locomotion-Urde-Biped-Direct --num_envs 64 --max_iterations 10
+    python scripts/skrl/train.py --task BipedalAmp-Locomotion-Urde-Biped-Direct --motions urde_biped_amp_trimmed
+
+``--motions`` picks the motion dataset: a folder name under ``src/Bipedal_AMP/assets/data/motions`` or a path to a
+folder of ``.npz`` segments (default ``urde_biped_amp``). It is saved in the run's ``params/env.yaml``
+(``motion_dir``); play the checkpoint with the same ``--motions``.
 """
 
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
+
+from motion_args import apply_motions_arg  # noqa: E402  (scripts/skrl, on sys.path as the script's folder)
+
+# --motions must be applied before the tasks (and their env configs) are imported
+sys.argv[1:] = apply_motions_arg(sys.argv[1:])
 
 import Bipedal_AMP.tasks  # noqa: E402, F401  (registers the tasks)
 from isaaclab_rl.entrypoints.backends import train_skrl  # noqa: E402

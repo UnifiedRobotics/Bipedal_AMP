@@ -9,12 +9,22 @@ Thin wrapper around Isaac Lab's skrl play backend (``isaaclab play --rl_library 
 importable and defaults ``--algorithm`` to AMP. Every argument of ``isaaclab play`` works, e.g.::
 
     python scripts/skrl/play.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest
+    python scripts/skrl/play.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest \
+        --motions urde_biped_amp_trimmed
+
+``--motions`` must match the dataset the checkpoint was trained on (its ``params/env.yaml`` ``motion_dir``): zero
+action is that dataset's average joint pose.
 """
 
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
+
+from motion_args import apply_motions_arg  # noqa: E402  (scripts/skrl, on sys.path as the script's folder)
+
+# --motions must be applied before the tasks (and their env configs) are imported
+sys.argv[1:] = apply_motions_arg(sys.argv[1:])
 
 import Bipedal_AMP.tasks  # noqa: E402, F401  (registers the tasks)
 from isaaclab_rl.entrypoints.backends import play_skrl  # noqa: E402

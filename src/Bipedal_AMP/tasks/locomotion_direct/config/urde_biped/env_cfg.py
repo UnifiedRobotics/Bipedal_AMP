@@ -79,9 +79,16 @@ class LocomotionEnvCfg(DirectRLEnvCfg):
 
     # -- motion data
     motion_dir: str = os.environ.get("BIPEDAL_AMP_MOTIONS", str(BIPEDAL_AMP_MOTIONS_DIR / "urde_biped_amp"))
-    """Folder of ``.npz`` motion segments. Override with the ``BIPEDAL_AMP_MOTIONS`` environment variable."""
+    """Folder of ``.npz`` motion segments. Pick one with ``--motions`` in the train/play scripts (which sets the
+    ``BIPEDAL_AMP_MOTIONS`` environment variable)."""
     reference_body: str = "hips_y"
     key_body_names: tuple[str, ...] = ("left_foot", "right_foot")
+    motion_augment: tuple[str, ...] = ()
+    """Extra copies of the motion data (see ``MultiMotionLoader``). ``reverse`` (time-flipped) turns the forward
+    walking into backward walking: the raw data has only ~6% backward and ~3% pure side-stepping, far less than the
+    commands ask for. ``mirror`` (left/right) makes lateral steps and turns symmetric. ``()`` (default) = data as
+    recorded. Leave it off when training on a folder that already holds exported copies
+    (``scripts/export_augmented_motions.py``), or they get augmented twice."""
 
     # -- resets
     reset_strategy: str = "random"
@@ -110,6 +117,9 @@ class LocomotionEnvCfg(DirectRLEnvCfg):
     command_resample_time_s: tuple[float, float] = (4.0, 8.0)
     rel_standing_envs: float = 0.05
     """Fraction of commands that are zero (standing still)."""
+    single_axis_command_prob: float = 0.0
+    """Fraction of commands with only one non-zero axis (vx, vy or yaw rate, picked uniformly), so pure backward
+    walking and pure side-stepping are trained on their own, not only mixed with the other axes."""
     command_from_motion_prob: float = 0.5
     """At a ``random`` reset, chance that the first command is the motion's own velocity at the sampled frame
     (clipped to the ranges), so the start state and the command agree."""
@@ -131,6 +141,13 @@ class LocomotionEnvCfg(DirectRLEnvCfg):
     noise_joint_vel: float = 1.5
 
     # -- monitoring
+    flight_height_margin: float = 0.03
+    """A foot counts as airborne when it is this much higher than the motion data's low foot (5th percentile of the
+    lower foot's height) [m]. Used only for the ``Gait/both_feet_airborne`` metric, which is ~0.016 on the motion
+    data itself (threshold 0.108 m); a hopping gait reads far higher."""
+    direction_threshold: float = 0.2
+    """Command magnitude [m/s] above which ``Tracking/vx_error_backward`` and ``Tracking/vy_error_lateral`` count a
+    step as backward or lateral."""
     nominal_torque: dict[str, float] = {"hip_y": 55.0, "knee": 8.0, "other": 8.0}
     """Continuous torque ratings [N·m]; episode RMS torque is logged against these."""
 
