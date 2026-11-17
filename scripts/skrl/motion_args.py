@@ -3,7 +3,10 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""``--motions`` option shared by the train and play scripts: which motion dataset the env loads.
+"""Options shared by the train and play scripts.
+
+* ``--motions``: which motion dataset the env loads.
+* ``--cond_disc``: command-conditioned discriminator (see :func:`apply_cond_disc_arg`).
 
 The env config reads the dataset folder from the ``BIPEDAL_AMP_MOTIONS`` environment variable when it is imported,
 so :func:`apply_motions_arg` must run **before** ``import Bipedal_AMP.tasks``.
@@ -55,3 +58,20 @@ def apply_motions_arg(argv: list[str]) -> list[str]:
     os.environ["BIPEDAL_AMP_MOTIONS"] = str(path.resolve())
     print(f"[INFO] Motion dataset: {path.resolve()}")
     return rest
+
+
+COND_DISC_OVERRIDES = ["env.amp.command_conditioning=true", "env.commands.sampling=labels"]
+
+
+def apply_cond_disc_arg(argv: list[str]) -> list[str]:
+    """Replace ``--cond_disc`` in ``argv`` by the Hydra overrides that turn on the command-conditioned discriminator.
+
+    ``env.amp.command_conditioning=true`` gives the discriminator the velocity command (motion labels for real
+    frames, the policy's command for simulated ones); ``env.commands.sampling=labels`` draws training commands from
+    the labels so only commands the data covers are asked for. Needs a labelled dataset (``--motions``). Play a
+    checkpoint trained with it with ``--cond_disc`` too, or its discriminator fails to load.
+    """
+    if "--cond_disc" not in argv:
+        return argv
+    print("[INFO] --cond_disc: " + " ".join(COND_DISC_OVERRIDES))
+    return [a for a in argv if a != "--cond_disc"] + COND_DISC_OVERRIDES

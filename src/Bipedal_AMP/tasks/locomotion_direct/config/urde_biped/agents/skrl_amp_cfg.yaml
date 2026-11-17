@@ -93,7 +93,7 @@ agent:
   value_loss_scale: 2.5
   discriminator_loss_scale: 5.0
   amp_batch_size: 512
-  # Env reward = velocity tracking (up to 1.0 linear + 0.5 yaw per step). Style reward = -log(1 - D), about 0.7
+  # Env reward = velocity tracking. Style reward = -log(1 - D), about 0.7
   # when the discriminator can't tell. If the gait looks fine but ignores commands, raise task_reward_scale; if it
   # tracks but looks unnatural, raise style_reward_scale.
   task_reward_scale: 1.0
@@ -116,5 +116,5 @@ agent:
 # https://skrl.readthedocs.io/en/latest/api/trainers/sequential.html
 trainer:
   class: SequentialTrainer
-  timesteps: 80000
+  timesteps: 120000
   environment_info: log

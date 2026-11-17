@@ -1,0 +1,11 @@
+{
+  "created_at": "2026-11-11T04:27:09.162076+00:00",
+  "library": "skrl",
+  "metadata": {
+    "agent": "skrl_amp_cfg_entry_point",
+    "algorithm": "amp",
+    "ml_framework": "torch"
+  },
+  "task": "BipedalAmp-Locomotion-Urde-Biped-Direct",
+  "version": 1
+}

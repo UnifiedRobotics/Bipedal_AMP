@@ -22,8 +22,10 @@ python scripts/skrl/train.py --task BipedalAmp-Locomotion-Urde-Biped-Direct
 python scripts/skrl/play.py --task BipedalAmp-Locomotion-Urde-Biped-Direct-Play --checkpoint latest
 ```
 
-TensorBoard (`logs/skrl/urde_biped_amp`) shows `Discriminator / accuracy`, `Tracking/*`, and
-`Torque/*_rms_over_nominal` (episode RMS torque against the motors' continuous rating) next to skrl's own metrics.
+TensorBoard (`logs/skrl/urde_biped_amp`) shows, next to skrl's own metrics:
+`Discriminator / accuracy*`; `Agent Performance / *`: `track_vx`, `track_vy`, `track_wz` (velocity achieved as a
+percentage of the command on each axis), `terminated` (% of episodes ending in a fall) and `episode_length` (s); and `Agent Info / *`, mean and peak |velocity| and |torque| per joint type over an episode,
+averaged over both legs.
 
 ### Drive a policy from a gamepad (ROS 2)
 

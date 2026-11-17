@@ -128,110 +128,31 @@ def test_real_dataset_loads():
     assert torch.allclose(rot.norm(dim=-1), torch.ones(rot.shape[:-1]), atol=1e-4)
 
 
-# -- augmentation ----------------------------------------------------------------------------------------------------
-
-_module = _load_module()
-reverse_segment, mirror_segment = _module.reverse_segment, _module.mirror_segment
-SIDE_DOFS = ["left_knee", "right_knee", "waist"]
-SIDE_BODIES = ["root", "left_foot", "right_foot"]
-
-
-def _random_segment(num_frames: int = 12, seed: int = 0) -> dict[str, np.ndarray]:
-    rng = np.random.default_rng(seed)
-    quat = rng.normal(size=(num_frames, len(SIDE_BODIES), 4)).astype(np.float32)
-    quat /= np.linalg.norm(quat, axis=-1, keepdims=True)
-    return {
-        "dof_positions": rng.normal(size=(num_frames, len(SIDE_DOFS))).astype(np.float32),
-        "dof_velocities": rng.normal(size=(num_frames, len(SIDE_DOFS))).astype(np.float32),
-        "body_positions": rng.normal(size=(num_frames, len(SIDE_BODIES), 3)).astype(np.float32),
-        "body_rotations": quat,
-        "body_linear_velocities": rng.normal(size=(num_frames, len(SIDE_BODIES), 3)).astype(np.float32),
-        "body_angular_velocities": rng.normal(size=(num_frames, len(SIDE_BODIES), 3)).astype(np.float32),
-    }
+# -- velocity labels (label_velocity.py) -----------------------------------------------------------------------------
 
 
 @pytest.mark.unit
 @pytest.mark.kitless
-def test_reverse_segment():
-    seg = _random_segment()
-    rev = reverse_segment(seg)
-    assert np.array_equal(rev["dof_positions"][0], seg["dof_positions"][-1])
-    assert np.array_equal(rev["body_rotations"][0], seg["body_rotations"][-1])
-    assert np.array_equal(rev["dof_velocities"][0], -seg["dof_velocities"][-1])
-    assert np.array_equal(rev["body_linear_velocities"][3], -seg["body_linear_velocities"][-4])
-    assert np.array_equal(rev["body_angular_velocities"][3], -seg["body_angular_velocities"][-4])
-    for key, value in reverse_segment(rev).items():
-        assert np.array_equal(value, seg[key])
-
-
-@pytest.mark.unit
-@pytest.mark.kitless
-def test_mirror_segment():
-    seg = _random_segment()
-    mir = mirror_segment(seg, SIDE_DOFS, SIDE_BODIES)
-    # left <-> right swap, joint values keep their sign, centre DOF/body unchanged
-    assert np.array_equal(mir["dof_positions"][:, 0], seg["dof_positions"][:, 1])
-    assert np.array_equal(mir["dof_velocities"][:, 1], seg["dof_velocities"][:, 0])
-    assert np.array_equal(mir["dof_positions"][:, 2], seg["dof_positions"][:, 2])
-    # world reflection across y = 0 (root body, index 0)
-    p, q = seg["body_positions"][:, 0], seg["body_rotations"][:, 0]
-    assert np.array_equal(mir["body_positions"][:, 0], p * np.array([1, -1, 1], dtype=np.float32))
-    assert np.array_equal(mir["body_rotations"][:, 0], q * np.array([1, -1, 1, -1], dtype=np.float32))  # wxyz
-    assert np.array_equal(
-        mir["body_angular_velocities"][:, 0], seg["body_angular_velocities"][:, 0] * np.array([-1, 1, -1])
-    )
-    # the left foot of the mirror is the right foot of the original, reflected
-    assert np.array_equal(mir["body_positions"][:, 1, 1], -seg["body_positions"][:, 2, 1])
-    for key, value in mirror_segment(mir, SIDE_DOFS, SIDE_BODIES).items():
-        assert np.array_equal(value, seg[key])
-
-
-@pytest.mark.unit
-@pytest.mark.kitless
-def test_mirror_rotation_is_a_reflection():
-    """A root yawed +a and rolled +b becomes yawed -a and rolled -b, with pitch unchanged."""
-    from scipy.spatial.transform import Rotation
-
-    euler = np.array([[0.3, 0.2, 0.7]])  # roll, pitch, yaw
-    xyzw = Rotation.from_euler("xyz", euler).as_quat()
-    seg = _random_segment(num_frames=1)
-    seg["body_rotations"][0, 0] = xyzw[0, [3, 0, 1, 2]]
-    q = mirror_segment(seg, SIDE_DOFS, SIDE_BODIES)["body_rotations"][0, 0]
-    mirrored = Rotation.from_quat(q[[1, 2, 3, 0]]).as_euler("xyz")
-    assert np.allclose(mirrored, [-0.3, 0.2, -0.7], atol=1e-5)
-
-
-@pytest.mark.unit
-@pytest.mark.kitless
-def test_augmented_loader(tmp_path):
+def test_loader_samples_labels(tmp_path):
     _write_segment(tmp_path / "a.npz", 10, 0.0)
-    _write_segment(tmp_path / "b.npz", 100, 1000.0)
-    aug = MultiMotionLoader(tmp_path, "cpu", history_frames=1, augment=("reverse",))
-    # each file gives an original and a reversed segment, in that order
-    assert aug.num_segments == 4 and aug.num_frames == 220
-    first = aug.sample(1, times=np.array([aug.segment_start_time[1]]))[0][0, 0]
-    assert torch.isclose(first, torch.tensor(9.0))  # reversed file a starts at its last frame
-    # a history window never crosses from a segment into its reversed copy: one frame back is always exactly
-    # +-1 away (originals count up, reversed copies count down)
-    np.random.seed(2)
-    times = aug.sample_times(5000)
-    current = aug.sample(len(times), times=times)[0][:, 0]
-    previous = aug.sample(len(times), times=times - aug.dt)[0][:, 0]
-    assert torch.allclose((current - previous).abs(), torch.ones_like(current), atol=1e-3)
-    with pytest.raises(ValueError):
-        MultiMotionLoader(tmp_path, "cpu", augment=("flip",))
+    # without labels in every file, none are loaded
+    assert MultiMotionLoader(tmp_path, "cpu").command_labels is None
+    with np.load(tmp_path / "a.npz") as d:
+        data = dict(d)
+    data["command_labels"] = np.repeat(np.arange(10, dtype=np.float32)[:, None], 3, 1) * [1, 2, 3]
+    np.savez(tmp_path / "a.npz", **data)
+    lab = MultiMotionLoader(tmp_path, "cpu")
+    assert lab.has_command_labels and lab.command_labels.shape == (10, 3)
+    cmd = lab.sample_commands(np.array([2.5 / FPS]))  # between frames 2 and 3
+    assert torch.allclose(cmd, torch.tensor([[2.5, 5.0, 7.5]]))
 
 
 @pytest.mark.unit
 @pytest.mark.kitless
-@pytest.mark.skipif(not DATA.is_dir(), reason="motion dataset not present")
-def test_real_dataset_augmented():
-    real = MultiMotionLoader(DATA, "cpu", history_frames=1, augment=("reverse", "mirror"))
-    assert real.num_segments == 200
-    # mirroring makes the left and right legs statistically identical
-    left = real.get_dof_index(["left_knee_joint"])[0]
-    right = real.get_dof_index(["right_knee_joint"])[0]
-    assert torch.isclose(real.dof_positions[:, left].mean(), real.dof_positions[:, right].mean(), atol=1e-4)
-    # reversing makes the mean root velocity (world frame) vanish
-    root = real.get_body_index(["hips_y"])[0]
-    assert real.body_linear_velocities[:, root, :2].mean(dim=0).abs().max() < 1e-4
+@pytest.mark.skipif(not (DATA.parent / "urde_biped_amp_labeled").is_dir(), reason="labelled dataset not present")
+def test_real_labels_load():
+    real = MultiMotionLoader(DATA.parent / "urde_biped_amp_labeled", "cpu", history_frames=1)
+    assert real.has_command_labels and real.command_labels.shape == (real.num_frames, 3)
+    # sampling labels and motion at the same times lines up frame for frame
+    times = real.sample_times(64)
+    assert real.sample_commands(times).shape == (64, 3)

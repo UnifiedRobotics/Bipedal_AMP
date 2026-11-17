@@ -30,6 +30,35 @@ URDE_BIPED_USD_PATH = BIPEDAL_AMP_ASSETS_DIR / "bipedal_3dof.usd"
 """Wrapper stage that references ``robot/payloads`` (PhysX variant selected)."""
 
 
+def _spawn_with_nested_contacts(prim_path, cfg, translation=None, orientation=None, **kwargs):
+    from pxr import Usd, UsdPhysics  # noqa: PLC0415
+
+    from isaaclab.sim.spawners.from_files import spawn_from_usd  # noqa: PLC0415
+
+    # spawn without spawn_from_usd's own clone wrapper (the caller below applies it)
+    prim = spawn_from_usd.__wrapped__(prim_path, cfg, translation, orientation, **kwargs)
+    if cfg.activate_contact_sensors:
+        for child in Usd.PrimRange(prim):
+            if child.HasAPI(UsdPhysics.RigidBodyAPI):
+                sim_utils.activate_contact_sensors(str(child.GetPath()))
+    return prim
+
+
+def spawn_from_usd_nested_contacts(prim_path, cfg, *args, **kwargs):
+    """``spawn_from_usd`` that enables contact reporting on every rigid body, nested ones included.
+
+    Isaac Lab's ``activate_contact_sensors`` stops descending at the first rigid body it finds. This robot's links are
+    nested (``hips_y/left_hip_z/.../left_shin/left_foot``), so only ``hips_y`` would get the contact report API and the
+    foot contact sensors would find nothing. Here every rigid body of the spawned robot gets it, before ``clone``
+    copies the robot to the other envs. (Same as in the URDE_biped project.)
+
+    Isaac Lab imports are deferred to call time: ``pxr`` must not be loaded before ``SimulationApp`` starts.
+    """
+    from isaaclab.sim.utils import clone  # noqa: PLC0415
+
+    return clone(_spawn_with_nested_contacts)(prim_path, cfg, *args, **kwargs)
+
+
 def _rpm_to_rad_s(rpm: float) -> float:
     return rpm * 2.0 * math.pi / 60.0
 
@@ -43,8 +72,9 @@ GIM8108_8 = {"nominal_torque": 8.0, "peak_torque": 21.0, "no_load_speed": _rpm_t
 
 URDE_BIPED_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
+        func=spawn_from_usd_nested_contacts,
         usd_path=str(URDE_BIPED_USD_PATH),
-        activate_contact_sensors=False,
+        activate_contact_sensors=True,  # needed by the foot contact sensors (see env_cfg.LocomotionSceneCfg)
         rigid_props=sim_utils.RigidBodyPropertiesCfg(
             rigid_body_enabled=True,
             max_linear_velocity=100.0,

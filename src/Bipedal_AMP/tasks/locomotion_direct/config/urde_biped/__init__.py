@@ -13,7 +13,7 @@ from . import agents
 
 
 gym.register(
-    id="BipedalAmp-Locomotion-Urde-Biped-Direct",
+    id="BipedalAmp-Locomotion-Direct",
     entry_point=f"{__name__}.env:LocomotionEnv",
     disable_env_checker=True,
     kwargs={
@@ -25,7 +25,7 @@ gym.register(
 )
 
 gym.register(
-    id="BipedalAmp-Locomotion-Urde-Biped-Direct-Play",
+    id="BipedalAmp-Locomotion-Direct-Play",
     entry_point=f"{__name__}.env:LocomotionEnv",
     disable_env_checker=True,
     kwargs={
